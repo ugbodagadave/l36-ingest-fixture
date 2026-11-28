@@ -1,0 +1,6 @@
+[project]
+name = "l36-ingest-probe"
+version = "0.1.0"
+description = "L36 source-ingestion boundary probe (benign canaries)"
+requires-python = ">=3.11"
+dependencies = ["kernel==0.155.0"]

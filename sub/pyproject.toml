@@ -1,0 +1,6 @@
+[project]
+name = "l36-ingest-sub"
+version = "0.1.0"
+description = "L36 subdirectory deploy-root probe"
+requires-python = ">=3.11"
+dependencies = ["kernel==0.155.0"]
