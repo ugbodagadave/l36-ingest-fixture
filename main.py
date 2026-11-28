@@ -1,88 +1,66 @@
-"""L36 ingestion-boundary probe (benign canaries only).
-
-Reports where the source landed and what the process can read. The only
-non-source files touched are public, non-sensitive OS identity files
-(/etc/hostname, /etc/os-release, /etc/machine-id, /proc/1/cmdline).
-"""
+"""L36 v2: read platform-provided boot files + mount/write picture."""
 
 import os
-import socket
 
 from kernel import App, KernelContext
 
 app = App("l36-ingest-probe")
 
-CANARY = "L36-INGEST-CANARY-2026"
 
-
-def _read(path, limit=2048):
+def _read(path, limit=4096):
     try:
         with open(path, "rb") as f:
             data = f.read(limit)
-        return {
-            "ok": True,
-            "len": len(data),
-            "text": data.decode("utf-8", "replace")[:limit],
-        }
+        return {"ok": True, "len": len(data), "text": data.decode("utf-8", "replace")[:limit]}
     except Exception as e:
         return {"ok": False, "err": type(e).__name__ + ": " + str(e)[:160]}
 
 
 def _ls(path):
     try:
-        return sorted(os.listdir(path))[:60]
+        return sorted(os.listdir(path))[:80]
     except Exception as e:
-        return ["ERR:" + type(e).__name__ + ":" + str(e)[:80]]
+        return ["ERR:" + str(e)[:80]]
 
 
-def _stat_tree(root):
-    out = {}
-    for dirpath, dirnames, filenames in os.walk(root):
-        for n in dirnames + filenames:
-            p = os.path.join(dirpath, n)
-            rel = os.path.relpath(p, root)
-            try:
-                st = os.lstat(p)
-                out[rel] = {
-                    "mode": oct(st.st_mode),
-                    "size": st.st_size,
-                    "islink": os.path.islink(p),
-                    "target": os.readlink(p) if os.path.islink(p) else None,
-                }
-            except Exception as e:
-                out[rel] = {"err": str(e)[:80]}
-    return out
+@app.action("boot")
+async def boot(ctx: KernelContext, payload):
+    here = os.path.dirname(os.path.abspath(__file__))
+    base = os.path.dirname(here)
+    # benign write probes: unique names, inside our own VM only
+    w = {}
+    for target in ["/boot-python/l36-write-probe.txt", os.path.join(here, "l36-write-probe.txt")]:
+        try:
+            with open(target, "w") as f:
+                f.write("L36-WRITE-PROBE\n")
+            w[target] = "wrote"
+        except Exception as e:
+            w[target] = type(e).__name__ + ": " + str(e)[:100]
+    return {
+        "here": here,
+        "base": base,
+        "ls_base": _ls(base),
+        "mounts": _read("/proc/mounts", 4000),
+        "df_app": os.statvfs(here).f_blocks * os.statvfs(here).f_frsize,
+        "write_probe": w,
+        "dockerfile": _read(os.path.join(here, "Dockerfile")),
+        "run_app": _read(os.path.join(base, "run_app.py"), 4000),
+        "entrypoint_sh": _read(os.path.join(base, "entrypoint.sh"), 2000),
+        "setup_sh": _read(os.path.join(base, "setup.sh"), 3000),
+        "base_main": _read(os.path.join(base, "main.py"), 1500),
+        "base_pyproject": _read(os.path.join(base, "pyproject.toml"), 800),
+        "dockerignore": _read(os.path.join(here, ".dockerignore"), 800),
+    }
 
 
 @app.action("probe")
 async def probe(ctx: KernelContext, payload):
     here = os.path.dirname(os.path.abspath(__file__))
-    cwd = os.getcwd()
     return {
-        "canary": CANARY,
-        "invocation_id": ctx.invocation_id,
-        "hostname": socket.gethostname(),
-        "cwd": cwd,
+        "canary": "L36-INGEST-CANARY-2026",
         "here": here,
-        "ls_cwd": _ls(cwd),
+        "hostname": __import__("socket").gethostname(),
         "ls_here": _ls(here),
-        "ls_parent": _ls(os.path.dirname(here)),
-        "tree": _stat_tree(here),
-        "read_self_main": _read(os.path.join(here, "main.py"), 300),
-        # OS identity files (benign)
-        "vm_etc_hostname": _read("/etc/hostname"),
-        "vm_pid1_cmdline": _read("/proc/1/cmdline"),
-        "vm_machine_id": _read("/etc/machine-id"),
-        "vm_os_release": _read("/etc/os-release", 300),
-        # symlink reads (the boundary question)
         "sym_hostname": _read(os.path.join(here, "hostname_link")),
-        "sym_pid1": _read(os.path.join(here, "pid1_link")),
-        "sym_machineid": _read(os.path.join(here, "machineid_link")),
-        "sym_osrelease": _read(os.path.join(here, "osrelease_link")),
-        "sym_self": _read(os.path.join(here, "self_link"), 300),
-        "sym_escape": _read(os.path.join(here, "escape_link")),
-        # relative traversal from the source dir
-        "rel_up_hostname": _read(os.path.join(here, "..", "..", "etc", "hostname")),
-        "rel_up_3_hostname": _read(os.path.join(here, "..", "..", "..", "etc", "hostname")),
-        "abs_tmp_probe": _read("/tmp/l36-ingest-probe-marker.txt"),
+        "persist_probe": _read(os.path.join(here, "l36-write-probe.txt")),
     }
